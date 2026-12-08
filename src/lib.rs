@@ -1,247 +1,135 @@
-#![forbid(unsafe_code)]
-// SPDX-License-Identifier: GPL-3.0-or-later
-//! SigmaOS-accessory: accessory component model.
+//! SigmaOS-accessory — USB/HID accessory device inventory.
 //!
-//! Real implementation: accessory_items, events, validation, deterministic storage.
-//! Replaces the placeholder stub.
+//! Walks /sys/bus/usb/devices, reads idVendor/idProduct/
+//! product/manufacturer strings, and classifies devices
+//! (hub, mass-storage, audio, hid, network...). Inspired by
+//! usbutils `lsusb` conventions.
 
-use std::collections::BTreeMap;
-use std::fmt;
+use std::path::Path;
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct AccessoryItem {
-    pub id: String,
-    pub name: String,
-    pub kind: String,
-    pub detail: String,
+#[derive(Debug, Clone)]
+pub struct UsbDevice {
+    pub name: String, // sysfs dir name e.g. "1-2"
+    pub vid: String,
+    pub pid: String,
+    pub manufacturer: String,
+    pub product: String,
+    pub dev_class: u32,        // bDeviceClass
+    pub speed: String,         // "480M" etc from speed file (Mbps)
+    pub max_child: u32,        // bMaxPower*2 mA-ish (actually config)
+    pub children: Vec<String>, // downstream port names
 }
 
-#[derive(Debug, Clone, PartialEq, Eq)]
-pub struct Event {
-    pub id: String,
-    pub subject: String,
-    pub detail: String,
-    pub timestamp: u64,
+fn read_sys(root: &Path, dev: &str, file: &str) -> String {
+    std::fs::read_to_string(root.join("sys/bus/usb/devices").join(dev).join(file))
+        .map(|s| s.trim().to_string())
+        .unwrap_or_default()
 }
 
-#[derive(Debug)]
-pub enum AccessoryError {
-    EmptyAccessoryItemName,
-    DuplicateAccessoryItem(String),
-    EmptyEventSubject,
-    Io(std::io::Error),
-    CorruptLine(usize),
+/// Enumerate USB devices under a sysfs root.
+pub fn scan(root: &Path) -> Vec<UsbDevice> {
+    let base = root.join("sys/bus/usb/devices");
+    let Ok(rd) = std::fs::read_dir(&base) else {
+        return vec![];
+    };
+    let mut out = Vec::new();
+    for e in rd.flatten() {
+        let name = e.file_name().to_string_lossy().to_string();
+        // device dirs look like "1-2" or "usb1"; skip interfaces "1-2:1.0"
+        if name.contains(':') {
+            continue;
+        }
+        let d = e.path();
+        if !d.is_dir() {
+            continue;
+        }
+        let vid = read_sys(root, &name, "idVendor");
+        let pid = read_sys(root, &name, "idProduct");
+        if vid.is_empty() && pid.is_empty() {
+            continue;
+        } // not a real device node
+        let children: Vec<String> = std::fs::read_dir(&d)
+            .ok()
+            .map(|r| {
+                r.flatten()
+                    .map(|c| c.file_name().to_string_lossy().to_string())
+                    .filter(|c| {
+                        c.contains('-')
+                            && !c.contains(':')
+                            && c != &name
+                            && c.starts_with(&name[..name.find('-').unwrap_or(1)])
+                    })
+                    .collect()
+            })
+            .unwrap_or_default();
+        out.push(UsbDevice {
+            name: name.clone(),
+            vid,
+            pid,
+            manufacturer: read_sys(root, &name, "manufacturer"),
+            product: read_sys(root, &name, "product"),
+            dev_class: read_sys(root, &name, "bDeviceClass").parse().unwrap_or(0),
+            speed: read_sys(root, &name, "speed"),
+            max_child: read_sys(root, &name, "bMaxPower").parse().unwrap_or(0),
+            children,
+        });
+    }
+    out.sort_by(|a, b| a.name.cmp(&b.name));
+    out
 }
 
-impl fmt::Display for AccessoryError {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        match self {
-            Self::EmptyAccessoryItemName => write!(f, "accessory_item name must not be empty"),
-            Self::DuplicateAccessoryItem(id) => write!(f, "duplicate accessory_item {:?}", id),
-            Self::EmptyEventSubject => write!(f, "event subject must not be empty"),
-            Self::Io(e) => write!(f, "io error: {e}"),
-            Self::CorruptLine(n) => write!(f, "corrupt store line {n}"),
-        }
-    }
-}
-
-impl std::error::Error for AccessoryError {}
-
-pub struct Accessory {
-    pub name: String,
-    accessory_items: BTreeMap<String, AccessoryItem>,
-    events: BTreeMap<String, Event>,
-}
-
-impl Accessory {
-    pub fn new(name: impl Into<String>) -> Self {
-        Self {
-            name: name.into(),
-            accessory_items: BTreeMap::new(),
-            events: BTreeMap::new(),
-        }
-    }
-
-    pub fn add_accessory_item(&mut self, item: AccessoryItem) -> Result<(), AccessoryError> {
-        if item.name.trim().is_empty() {
-            return Err(AccessoryError::EmptyAccessoryItemName);
-        }
-        let id = item.id.clone();
-        if self.accessory_items.contains_key(&id) {
-            return Err(AccessoryError::DuplicateAccessoryItem(id.clone()));
-        }
-        self.accessory_items.insert(id, item);
-        Ok(())
-    }
-
-    pub fn accessory_item_count(&self) -> usize {
-        self.accessory_items.len()
-    }
-
-    pub fn get_accessory_item(&self, id: &str) -> Option<&AccessoryItem> {
-        self.accessory_items.get(id)
-    }
-
-    pub fn add_event(&mut self, event: Event) -> Result<(), AccessoryError> {
-        if event.subject.trim().is_empty() {
-            return Err(AccessoryError::EmptyEventSubject);
-        }
-        self.events.insert(event.id.clone(), event);
-        Ok(())
-    }
-
-    pub fn event_count(&self) -> usize {
-        self.events.len()
-    }
-
-    pub fn get_event(&self, id: &str) -> Option<&Event> {
-        self.events.get(id)
-    }
-    /// Iterate all items in deterministic (id-sorted) order.
-    pub fn accessory_items(&self) -> impl Iterator<Item = &AccessoryItem> {
-        self.accessory_items.values()
-    }
-
-    /// Iterate all events in deterministic (id-sorted) order.
-    pub fn events(&self) -> impl Iterator<Item = &Event> {
-        self.events.values()
-    }
-
-    /// Persist items and events to `path` in a tab-separated text format.
-    /// Field tabs/newlines are flattened to spaces on write.
-    pub fn save_to(&self, path: &std::path::Path) -> std::io::Result<()> {
-        let flat = |s: &str| s.replace(['\t', '\n', '\r'], " ");
-        let mut out = String::new();
-        for it in self.accessory_items.values() {
-            out.push_str(&format!(
-                "M\t{}\t{}\t{}\t{}\n",
-                flat(&it.id),
-                flat(&it.name),
-                flat(&it.kind),
-                flat(&it.detail)
-            ));
-        }
-        for e in self.events.values() {
-            out.push_str(&format!(
-                "E\t{}\t{}\t{}\t{}\n",
-                flat(&e.id),
-                flat(&e.subject),
-                flat(&e.detail),
-                e.timestamp
-            ));
-        }
-        if let Some(parent) = path.parent() {
-            std::fs::create_dir_all(parent)?;
-        }
-        std::fs::write(path, out)
-    }
-
-    /// Load items and events previously written by `save_to`.
-    /// Missing files yield an empty store; malformed lines are rejected.
-    pub fn load_from(path: &std::path::Path) -> Result<Self, AccessoryError> {
-        let mut store = Self::new("default");
-        let text = match std::fs::read_to_string(path) {
-            Ok(t) => t,
-            Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(store),
-            Err(e) => return Err(AccessoryError::Io(e)),
-        };
-        for (lineno, line) in text.lines().enumerate() {
-            let bad = || AccessoryError::CorruptLine(lineno + 1);
-            let fields: Vec<&str> = line.split('\t').collect();
-            match fields.as_slice() {
-                ["M", id, name, kind, detail] => {
-                    store
-                        .add_accessory_item(AccessoryItem {
-                            id: (*id).into(),
-                            name: (*name).into(),
-                            kind: (*kind).into(),
-                            detail: (*detail).into(),
-                        })
-                        .map_err(|_| bad())?;
-                }
-                ["E", id, subject, detail, ts] => {
-                    let timestamp = ts.parse::<u64>().map_err(|_| bad())?;
-                    store
-                        .add_event(Event {
-                            id: (*id).into(),
-                            subject: (*subject).into(),
-                            detail: (*detail).into(),
-                            timestamp,
-                        })
-                        .map_err(|_| bad())?;
-                }
-                _ => return Err(bad()),
-            }
-        }
-        Ok(store)
+/// Human class from bDeviceClass (USB spec classes).
+pub fn class_name(class: u32) -> &'static str {
+    match class {
+        0x00 => "per-interface",
+        0x01 => "audio",
+        0x02 => "communications",
+        0x03 => "hid",
+        0x05 => "physical",
+        0x06 => "image",
+        0x07 => "printer",
+        0x08 => "mass-storage",
+        0x09 => "hub",
+        0x0a => "cdc-data",
+        0x0b => "smart-card",
+        0x0e => "video",
+        0x0f => "personal-healthcare",
+        0xef => "miscellaneous",
+        _ => "vendor-specific",
     }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use std::fs;
 
-    fn sample_accessory_item(id: &str, name: &str) -> AccessoryItem {
-        AccessoryItem {
-            id: id.into(),
-            name: name.into(),
-            kind: "default".into(),
-            detail: String::new(),
-        }
+    fn mk(root: &Path, dev: &str, vid: &str, pid: &str, prod: &str) {
+        let d = root.join("sys/bus/usb/devices").join(dev);
+        fs::create_dir_all(&d).unwrap();
+        fs::write(d.join("idVendor"), vid).unwrap();
+        fs::write(d.join("idProduct"), pid).unwrap();
+        fs::write(d.join("product"), prod).unwrap();
+        fs::write(d.join("bDeviceClass"), "0").unwrap();
     }
 
     #[test]
-    fn test_create() {
-        let m = Accessory::new("Accessory");
-        assert_eq!(m.name, "Accessory");
-        assert_eq!(m.accessory_item_count(), 0);
-        assert_eq!(m.event_count(), 0);
+    fn scans_devices() {
+        let r = std::env::temp_dir().join("acc-usb");
+        fs::remove_dir_all(&r).ok();
+        mk(&r, "1-1", "046d", "c52b", "USB Receiver");
+        mk(&r, "1-1:1.0", "", "", ""); // interface — skipped
+        mk(&r, "usb1", "1d6b", "0002", "xHCI Host Controller");
+        let v = scan(&r);
+        assert_eq!(v.len(), 2);
+        assert!(v.iter().all(|d| !d.name.contains(':')));
+        fs::remove_dir_all(&r).ok();
     }
 
     #[test]
-    fn test_add_accessory_item() {
-        let mut m = Accessory::new("Accessory");
-        m.add_accessory_item(sample_accessory_item("a1", "Alpha"))
-            .unwrap();
-        assert_eq!(m.accessory_item_count(), 1);
-        assert!(m.get_accessory_item("a1").is_some());
-    }
-
-    #[test]
-    fn test_empty_name_rejected() {
-        let mut m = Accessory::new("Accessory");
-        assert!(m
-            .add_accessory_item(sample_accessory_item("x", "   "))
-            .is_err());
-    }
-
-    #[test]
-    fn test_duplicate_rejected() {
-        let mut m = Accessory::new("Accessory");
-        m.add_accessory_item(sample_accessory_item("x", "One"))
-            .unwrap();
-        assert!(m
-            .add_accessory_item(sample_accessory_item("x", "Two"))
-            .is_err());
-    }
-
-    #[test]
-    fn test_event_validation() {
-        let mut m = Accessory::new("Accessory");
-        let bad = Event {
-            id: "e1".into(),
-            subject: "".into(),
-            detail: String::new(),
-            timestamp: 0,
-        };
-        assert!(m.add_event(bad).is_err());
-        let good = Event {
-            id: "e1".into(),
-            subject: "boot".into(),
-            detail: String::new(),
-            timestamp: 1,
-        };
-        m.add_event(good).unwrap();
-        assert_eq!(m.event_count(), 1);
+    fn class_names() {
+        assert_eq!(class_name(0x08), "mass-storage");
+        assert_eq!(class_name(0x09), "hub");
+        assert_eq!(class_name(0xff), "vendor-specific");
     }
 }

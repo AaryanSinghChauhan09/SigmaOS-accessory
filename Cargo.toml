@@ -8,3 +8,7 @@ description = "SigmaOS accessory component"
 [lib]
 name = "accessory"
 path = "src/lib.rs"
+
+[[bin]]
+name = "SigmaOS-accessory"
+path = "src/main.rs"
