@@ -1,3 +1,4 @@
+#![forbid(unsafe_code)]
 //! SigmaOS-accessory — CLI over the persistent accessory-item store.
 //!
 //! Commands:
