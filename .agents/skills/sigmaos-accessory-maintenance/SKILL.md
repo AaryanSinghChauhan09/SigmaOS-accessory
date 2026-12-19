@@ -1,6 +1,6 @@
 ---
 name: sigmaos-accessory-maintenance
-description: Maintain SigmaOS-accessory (system): Accessory component for SigmaOS
+description: "Maintain SigmaOS-accessory (system): Accessory component for SigmaOS"
 ---
 
 # SigmaOS-accessory Maintenance & Parity Skill
