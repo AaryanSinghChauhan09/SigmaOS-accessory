@@ -3,7 +3,7 @@ name = "SigmaOS-accessory"
 tier = 2
 stability = "beta"
 language = "rust"
-description = "Accessory component for SigmaOS"
+description = "USB/HID accessory device inventory"
 upstream = []
 
 [contract]
