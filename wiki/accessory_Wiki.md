@@ -1,6 +1,6 @@
 # SigmaOS-accessory Component Wiki
 
-Accessory component for SigmaOS
+USB/HID accessory device inventory
 
 ## Overview
 
