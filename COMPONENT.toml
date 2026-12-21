@@ -7,7 +7,7 @@ description = "USB/HID accessory device inventory"
 upstream = []
 
 [contract]
-provides = ["component"]
+provides = ["SigmaOS-accessory", "sigmaos-accessory"]
 depends_on = ["SigmaOS-system"]
 
 [maturity]
