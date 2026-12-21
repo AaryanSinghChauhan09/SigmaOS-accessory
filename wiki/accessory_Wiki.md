@@ -6,7 +6,7 @@ USB/HID accessory device inventory
 
 SigmaOS-accessory is a SigmaOS component. **Language:** rust · **Tier:** 2 · **Stability:** beta
 
-**Provides:** `component`
+**Provides:** `SigmaOS-accessory`, `sigmaos-accessory`
 
 **Depends on:** `SigmaOS-system`
 
