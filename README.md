@@ -1,6 +1,6 @@
 # SigmaOS-accessory
 
-- **Description:** Accessory component for SigmaOS
+- **Description:** USB/HID accessory device inventory
 - **Language:** rust · **Maturity:** Implemented
 - **Implementation:** Rust crate — 2 source file(s), ~160 non-empty LOC
 - **Tests:** `tests/` present
